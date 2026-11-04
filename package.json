@@ -50,7 +50,7 @@
     "tracing",
     "diagnostics"
   ],
-  "author": "Caleb Seeling <caleb.seeling@clickhouse.com>",
+  "author": "Dave Fan <2503127@niar.org.tw>",
   "license": "MIT",
   "repository": {
     "type": "git",
