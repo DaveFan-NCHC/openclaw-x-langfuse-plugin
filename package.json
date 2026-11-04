@@ -54,12 +54,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/langfuse/openclaw-x-langfuse-plugin.git"
+    "url": "git+https://github.com/DaveFan-NCHC/openclaw-x-langfuse-plugin.git"
   },
   "bugs": {
-    "url": "https://github.com/langfuse/openclaw-x-langfuse-plugin/issues"
+    "url": "https://github.com/DaveFan-NCHC/openclaw-x-langfuse-plugin/issues"
   },
-  "homepage": "https://github.com/langfuse/openclaw-x-langfuse-plugin#readme",
+  "homepage": "https://github.com/DaveFan-NCHC/openclaw-x-langfuse-plugin#readme",
   "dependencies": {
     "@langfuse/otel": "^5.9.0",
     "@langfuse/tracing": "^5.9.0",
