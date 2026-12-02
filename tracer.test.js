@@ -519,7 +519,7 @@ test("stock utility calls and orphan usage are filtered while turns using the sa
   const t = fakeTracing();
   const { engine, feed } = makeEngine(t, {
     traceLayout: "timeline",
-    gatewayConfig: {
+    readGatewayConfig: () => ({
       agents: {
         defaults: {
           models: { "inner-medusa/valkyrja-instant": { alias: "Instant" } },
@@ -527,7 +527,7 @@ test("stock utility calls and orphan usage are filtered while turns using the sa
         },
         entries: { reviewer: { utilityModel: "operator/review" } },
       },
-    },
+    }),
   });
   const route = { provider: "inner-medusa", model: "valkyrja-instant" };
   const prepared = { ...route, runId: "detached-call", callId: "detached-call" };
@@ -565,6 +565,39 @@ test("stock utility calls and orphan usage are filtered while turns using the sa
     { type: "model.usage", ts: 55, provider: "unrelated", model: route.model, usage: { input: 1 } },
   ]);
   assert.equal(t.roots().length, 3);
+});
+
+test("utility filtering uses the current Gateway config for diagnostics and hooks", () => {
+  const t = fakeTracing();
+  let config = { agents: { defaults: { utilityModel: "test/initial" } } };
+  let configReads = 0;
+  const { engine } = makeEngine(t, {
+    traceLayout: "timeline",
+    readGatewayConfig: () => {
+      configReads += 1;
+      return config;
+    },
+  });
+
+  function emitDetachedEvents(model, id) {
+    const route = { provider: "test", model };
+    engine.handle({ ...route, type: "model.usage", ts: 10, usage: { input: 1 } });
+    engine.handleHook("model_call_ended", {
+      ...route, runId: id, callId: id, outcome: "completed",
+    }, {});
+  }
+
+  emitDetachedEvents("initial", "before-change");
+  assert.equal(t.all.length, 0);
+
+  config = { agents: { entries: { reviewer: { utilityModel: "test/current" } } } };
+  emitDetachedEvents("current", "after-change");
+  assert.equal(t.all.length, 0);
+
+  emitDetachedEvents("initial", "after-removal");
+  const generations = t.all.filter((node) => node.opts.asType === "generation");
+  assert.deepEqual(generations.map((node) => node.attributes.model), ["initial", "initial"]);
+  assert.equal(configReads, 6);
 });
 
 test("the reaper finalizes/ends observations idle past the TTL", () => {

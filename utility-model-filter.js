@@ -58,25 +58,23 @@ function isDetachedCall(evt) {
     : evt.runId === evt.callId;
 }
 
-export function createUtilityEventFilter(gatewayConfig) {
-  const models = configuredUtilityModels(gatewayConfig?.agents);
-  return (evt, type) => {
-    if (!evt) return false;
-    if (evt.utilityAttemptId || UTILITY_PURPOSES.has(evt.purpose) || UTILITY_PURPOSES.has(evt.trigger)) {
-      return true;
-    }
-    if (evt.purpose === "plugin-completion" || typeof evt.model !== "string") return false;
+export function isUtilityEvent(evt, type, agents) {
+  if (!evt) return false;
+  if (evt.utilityAttemptId || UTILITY_PURPOSES.has(evt.purpose) || UTILITY_PURPOSES.has(evt.trigger)) {
+    return true;
+  }
+  if (evt.purpose === "plugin-completion" || typeof evt.model !== "string") return false;
 
-    if (type === "model.usage") {
-      if (evt.runId || evt.sessionId || evt.sessionKey || evt.channel || evt.trace?.traceId || evt.traceId) {
-        return false;
-      }
-    } else if (!MODEL_CALL_EVENTS.has(type) || !isDetachedCall(evt)) {
+  if (type === "model.usage") {
+    if (evt.runId || evt.sessionId || evt.sessionKey || evt.channel || evt.trace?.traceId || evt.traceId) {
       return false;
     }
+  } else if (!MODEL_CALL_EVENTS.has(type) || !isDetachedCall(evt)) {
+    return false;
+  }
 
-    const model = evt.model.trim().toLowerCase();
-    const provider = typeof evt.provider === "string" ? evt.provider.trim().toLowerCase() : "";
-    return models.has(model) || Boolean(provider && models.has(`${provider}/${model}`));
-  };
+  const models = configuredUtilityModels(agents);
+  const model = evt.model.trim().toLowerCase();
+  const provider = typeof evt.provider === "string" ? evt.provider.trim().toLowerCase() : "";
+  return models.has(model) || Boolean(provider && models.has(`${provider}/${model}`));
 }

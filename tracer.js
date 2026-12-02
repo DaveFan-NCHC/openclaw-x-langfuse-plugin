@@ -18,7 +18,7 @@ import {
   normalizeTimelineMessage,
   timelinePhases,
 } from "./mapping.js";
-import { createUtilityEventFilter } from "./utility-model-filter.js";
+import { isUtilityEvent } from "./utility-model-filter.js";
 
 const DEFAULT_TTL_MS = 5 * 60_000;
 const DEFAULT_MAX_ENTRIES = 5000;
@@ -78,7 +78,7 @@ function outputFromLlmEvent(evt) {
 export function createTraceEngine(tracing, opts = {}) {
   const {
     logger,
-    gatewayConfig,
+    readGatewayConfig = () => undefined,
     now = () => Date.now(),
     ttlMs = DEFAULT_TTL_MS,
     maxEntries = DEFAULT_MAX_ENTRIES,
@@ -94,7 +94,6 @@ export function createTraceEngine(tracing, opts = {}) {
     maxContentBytes = 64_000,
   } = opts;
 
-  const isUtilityEvent = createUtilityEventFilter(gatewayConfig);
   const ignoredUtilityRuns = new Map();
   const live = new Set();
   const rootsByTrace = new Map();
@@ -110,7 +109,8 @@ export function createTraceEngine(tracing, opts = {}) {
   }
 
   function shouldIgnoreUtilityEvent(evt, type) {
-    if (!ignoredUtilityRuns.has(evt?.runId) && !isUtilityEvent(evt, type)) return false;
+    const agents = readGatewayConfig()?.agents;
+    if (!ignoredUtilityRuns.has(evt?.runId) && !isUtilityEvent(evt, type, agents)) return false;
 
     if (evt?.runId && RUN_LIFECYCLE_EVENTS.has(type)) {
       // CLI model-call diagnostics carry the isolated run ID without its utility trigger.

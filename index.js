@@ -70,7 +70,7 @@ function resolveConfig(pluginConfig) {
   };
 }
 
-function createLangfuseBridgeService(getPluginConfig, pluginId) {
+function createLangfuseBridgeService(getPluginConfig, pluginId, readGatewayConfig) {
   // A unique token prevents an older service instance from clearing a newer
   // engine when Gateway plugin reload lifecycles overlap.
   const owner = Symbol("langfuse-bridge-service");
@@ -125,7 +125,7 @@ function createLangfuseBridgeService(getPluginConfig, pluginId) {
 
       engine = createTraceEngine(tracing, {
         logger: ctx.logger,
-        gatewayConfig: ctx.config,
+        readGatewayConfig,
         conversationHooksEnabled,
         traceLayout: config.traceLayout,
         captureConversationContent: config.captureConversationContent,
@@ -209,6 +209,8 @@ export default definePluginEntry({
       captureConversationContent: config.captureConversationContent,
       traceLayout: config.traceLayout,
     });
-    api.registerService(createLangfuseBridgeService(() => api.pluginConfig, api.id));
+    api.registerService(
+      createLangfuseBridgeService(() => api.pluginConfig, api.id, () => api.runtime.config.current()),
+    );
   },
 });
