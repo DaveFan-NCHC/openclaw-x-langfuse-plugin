@@ -52,8 +52,9 @@ const PII_KEY_MARKERS = new Map([
   ["postaladdress", "[REDACTED_ADDRESS]"],
 ]);
 
+// Start the final domain label with a letter to exclude dotted package versions.
 const EMAIL_RE =
-  /\b[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+\b/gi;
+  /\b[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+[A-Z](?:[A-Z0-9-]{0,61}[A-Z0-9])?\b/gi;
 const TW_MOBILE_RE =
   /(^|[^\d])(?:(?:(?:\+?886|00886)[ .-]?(?:0)?|0)9\d{2}[ .-]?\d{3}[ .-]?\d{3})(?!\d)/g;
 const CREDIT_CARD_CANDIDATE_RE = /(^|[^\d])((?:\d[ -]?){12,18}\d)(?!\d)/g;

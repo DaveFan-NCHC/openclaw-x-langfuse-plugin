@@ -129,6 +129,20 @@ test("sanitizeContent optionally redacts high-confidence PII in free text", () =
   );
 });
 
+test("sanitizeContent preserves package versions while redacting email addresses", () => {
+  const versions = [
+    "otlp-transformer@0.219.0",
+    "@opentelemetry/otlp-transformer@0.219.0",
+    "@scope/pkg@1.2.3-rc.1+build.5",
+  ].join(" ");
+  const value = `${versions} (alice+logs@mail.123example.com, bob@example.xn--p1ai).`;
+
+  assert.equal(
+    sanitizeContent(value, 10_000, { redactPii: true }),
+    `${versions} ([REDACTED_EMAIL], [REDACTED_EMAIL]).`,
+  );
+});
+
 test("sanitizeContent validates checksum-based PII before redacting", () => {
   const value =
     "invalid cards 4111 1111 1111 1112 and 0000 0000 0000 0000; invalid ID A123456788";
