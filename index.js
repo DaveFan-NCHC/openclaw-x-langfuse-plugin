@@ -125,6 +125,7 @@ function createLangfuseBridgeService(getPluginConfig, pluginId) {
 
       engine = createTraceEngine(tracing, {
         logger: ctx.logger,
+        gatewayConfig: ctx.config,
         conversationHooksEnabled,
         traceLayout: config.traceLayout,
         captureConversationContent: config.captureConversationContent,

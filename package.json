@@ -1,6 +1,6 @@
 {
   "name": "openclaw-x-langfuse-plugin",
-  "version": "1.7.2-NCHC",
+  "version": "1.7.3-NCHC",
   "description": "Correlate OpenClaw hooks and diagnostics in Langfuse",
   "type": "module",
   "main": "index.js",
@@ -10,6 +10,7 @@
     "plugin-lifecycle.js",
     "mapping.js",
     "tracer.js",
+    "utility-model-filter.js",
     "openclaw.plugin.json",
     "README.md",
     "LICENSE"

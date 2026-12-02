@@ -18,9 +18,16 @@ import {
   normalizeTimelineMessage,
   timelinePhases,
 } from "./mapping.js";
+import { createUtilityEventFilter } from "./utility-model-filter.js";
 
 const DEFAULT_TTL_MS = 5 * 60_000;
 const DEFAULT_MAX_ENTRIES = 5000;
+const RUN_LIFECYCLE_EVENTS = new Set([
+  "run.started",
+  "run.completed",
+  "harness.run.started",
+  "harness.run.completed",
+]);
 
 function sessionOf(evt) {
   return evt?.sessionId ?? evt?.sessionKey;
@@ -71,6 +78,7 @@ function outputFromLlmEvent(evt) {
 export function createTraceEngine(tracing, opts = {}) {
   const {
     logger,
+    gatewayConfig,
     now = () => Date.now(),
     ttlMs = DEFAULT_TTL_MS,
     maxEntries = DEFAULT_MAX_ENTRIES,
@@ -86,6 +94,8 @@ export function createTraceEngine(tracing, opts = {}) {
     maxContentBytes = 64_000,
   } = opts;
 
+  const isUtilityEvent = createUtilityEventFilter(gatewayConfig);
+  const ignoredUtilityRuns = new Map();
   const live = new Set();
   const rootsByTrace = new Map();
   const rootsByRun = new Map();
@@ -97,6 +107,20 @@ export function createTraceEngine(tracing, opts = {}) {
 
   function clean(value) {
     return sanitizeContent(value, maxContentBytes, { redactPii: piiFiltering });
+  }
+
+  function shouldIgnoreUtilityEvent(evt, type) {
+    if (!ignoredUtilityRuns.has(evt?.runId) && !isUtilityEvent(evt, type)) return false;
+
+    if (evt?.runId && RUN_LIFECYCLE_EVENTS.has(type)) {
+      // CLI model-call diagnostics carry the isolated run ID without its utility trigger.
+      ignoredUtilityRuns.delete(evt.runId);
+      if (ignoredUtilityRuns.size >= maxEntries) {
+        ignoredUtilityRuns.delete(ignoredUtilityRuns.keys().next().value);
+      }
+      ignoredUtilityRuns.set(evt.runId, now());
+    }
+    return true;
   }
 
   function touch(entry) {
@@ -1448,6 +1472,7 @@ export function createTraceEngine(tracing, opts = {}) {
 
   function handle(evt) {
     try {
+      if (shouldIgnoreUtilityEvent(evt, evt?.type)) return true;
       switch (evt?.type) {
         case "run.started":
           onRunStarted(evt);
@@ -1494,6 +1519,7 @@ export function createTraceEngine(tracing, opts = {}) {
   function handleHook(name, event, ctx) {
     const evt = mergeHookEvent(event, ctx, now);
     try {
+      if (shouldIgnoreUtilityEvent(evt, name)) return true;
       switch (name) {
         case "subagent_spawned":
           onSubagentSpawned(evt);
@@ -1543,6 +1569,9 @@ export function createTraceEngine(tracing, opts = {}) {
 
   function sweep(nowMs = now()) {
     const cutoff = nowMs - ttlMs;
+    for (const [runId, lastMs] of ignoredUtilityRuns) {
+      if (lastMs < cutoff) ignoredUtilityRuns.delete(runId);
+    }
     for (const entry of [...live]) {
       if (entry.lastMs >= cutoff) continue;
       if (entry.ended) forget(entry);
@@ -1573,6 +1602,7 @@ export function createTraceEngine(tracing, opts = {}) {
   }
 
   function flushAll() {
+    ignoredUtilityRuns.clear();
     for (const entry of [...live]) {
       if (entry.kind === "root" && !entry.ended) finalizeTrace(entry);
     }

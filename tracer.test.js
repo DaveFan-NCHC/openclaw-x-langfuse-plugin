@@ -487,6 +487,86 @@ test("model.usage with no traceId creates a standalone generation root", () => {
   assert.equal(gen.ended, true);
 });
 
+test("utility diagnostics never create observations or update the active conversation", () => {
+  for (const traceLayout of ["legacy", "timeline"]) {
+    const t = fakeTracing();
+    const { engine, feed } = makeEngine(t, { traceLayout, conversationHooksEnabled: true });
+    const conversation = { runId: "turn", sessionId: "shared-session", trace: { traceId: "SHARED" } };
+    const utilityRun = { runId: "utility-cli", sessionId: "temporary-session", trace: conversation.trace };
+
+    feed([
+      { type: "run.started", ts: 10, ...conversation },
+      {
+        type: "model.usage", ts: 20, ...conversation, runId: undefined,
+        purpose: "session-observer", model: "utility-model", usage: { input: 100 }, costUsd: 1,
+      },
+      { type: "harness.run.started", ts: 30, ...utilityRun, trigger: "conversation-label" },
+      { type: "run.started", ts: 31, ...utilityRun },
+      { type: "model.call.started", ts: 40, ...utilityRun, callId: "utility-call" },
+      { type: "model.call.error", ts: 50, ...utilityRun, callId: "utility-call" },
+      { type: "run.completed", ts: 60, ...utilityRun },
+    ]);
+    engine.handleHook("llm_input", { prompt: "utility task" }, utilityRun);
+    engine.handleHook("llm_output", { assistantTexts: ["utility reply"] }, utilityRun);
+
+    assert.equal(t.all.length, 1, traceLayout);
+    assert.equal(t.roots()[0].attributes.usageDetails, undefined, traceLayout);
+    assert.equal(t.roots()[0].traceIO, undefined, traceLayout);
+  }
+});
+
+test("stock utility calls and orphan usage are filtered while turns using the same model are kept", () => {
+  const t = fakeTracing();
+  const { engine, feed } = makeEngine(t, {
+    traceLayout: "timeline",
+    gatewayConfig: {
+      agents: {
+        defaults: {
+          models: { "inner-medusa/valkyrja-instant": { alias: "Instant" } },
+          utilityModel: { primary: "instant", fallbacks: ["backup/fast@team@example.com"] },
+        },
+        entries: { reviewer: { utilityModel: "operator/review" } },
+      },
+    },
+  });
+  const route = { provider: "inner-medusa", model: "valkyrja-instant" };
+  const prepared = { ...route, runId: "detached-call", callId: "detached-call" };
+  feed([
+    { type: "model.call.started", ts: 10, ...prepared },
+    { type: "model.call.completed", ts: 20, ...prepared },
+    { type: "model.usage", ts: 25, ...route, usage: { input: 100 }, costUsd: 1 },
+    { type: "model.call.error", ts: 30, provider: "backup", model: "fast" },
+    {
+      type: "model.call.completed", ts: 35, provider: "operator", model: "review",
+      runId: "temp-cli", sessionId: "temp-cli", callId: "temp-cli:claude-cli:1",
+      api: "claude-code", observationUnit: "turn",
+    },
+  ]);
+  engine.handleHook("model_call_ended", { ...prepared, outcome: "completed" }, {});
+  assert.equal(t.all.length, 0);
+
+  const conversation = { runId: "turn", sessionId: "session", trace: { traceId: "MAIN" } };
+  const call = { ...conversation, ...route, callId: "turn:model:1" };
+  feed([
+    { ...conversation, type: "run.started", ts: 40 },
+    { ...call, type: "model.call.started", ts: 41 },
+    { ...call, type: "model.call.completed", ts: 42 },
+    { ...route, type: "model.usage", ts: 43, trace: conversation.trace, usage: { input: 2, output: 3 } },
+    { ...conversation, type: "run.completed", ts: 44 },
+  ]);
+  assert.equal(t.roots().length, 1);
+  const generation = t.byName("model-call");
+  assert.equal(generation.attributes.model, route.model);
+  assert.deepEqual(generation.attributes.usageDetails, { input: 2, output: 3 });
+  assert.equal(generation.ended, true);
+
+  feed([
+    { type: "model.usage", ts: 50, ...route, purpose: "plugin-completion", usage: { input: 1 } },
+    { type: "model.usage", ts: 55, provider: "unrelated", model: route.model, usage: { input: 1 } },
+  ]);
+  assert.equal(t.roots().length, 3);
+});
+
 test("the reaper finalizes/ends observations idle past the TTL", () => {
   let clock = 0;
   const t = fakeTracing();

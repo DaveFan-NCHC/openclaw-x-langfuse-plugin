@@ -121,6 +121,16 @@ openclaw gateway restart
 If `publicKey`/`secretKey` are missing, the service logs a warning and does not
 start — it never blocks the gateway.
 
+### Utility model events
+
+The bridge excludes utility completions from Langfuse, including their usage,
+cost, and errors. It uses OpenClaw's utility purpose or run trigger when
+available. For standalone model calls without a purpose, it matches the
+configured `utilityModel` and its fallbacks from the agent defaults and per-agent
+settings. Ordinary conversation runs still export when they use the same model.
+Unlabelled events without a matching model reference follow the usual tracing
+rules. This filtering runs on the stock Gateway.
+
 ## What gets sent
 
 Each OpenClaw run becomes an `agent` observation, named after the channel, with
