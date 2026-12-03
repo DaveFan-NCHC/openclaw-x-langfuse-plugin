@@ -515,26 +515,18 @@ test("utility diagnostics never create observations or update the active convers
   }
 });
 
-test("stock utility calls and orphan usage are filtered while turns using the same model are kept", () => {
+test("detached hookless calls and orphan usage are filtered by default regardless of model", () => {
   const t = fakeTracing();
-  const { engine, feed } = makeEngine(t, {
-    traceLayout: "timeline",
-    readGatewayConfig: () => ({
-      agents: {
-        defaults: {
-          models: { "inner-medusa/valkyrja-instant": { alias: "Instant" } },
-          utilityModel: { primary: "instant", fallbacks: ["backup/fast@team@example.com"] },
-        },
-        entries: { reviewer: { utilityModel: "operator/review" } },
-      },
-    }),
-  });
-  const route = { provider: "inner-medusa", model: "valkyrja-instant" };
-  const prepared = { ...route, runId: "detached-call", callId: "detached-call" };
+  const { engine, feed } = makeEngine(t, { traceLayout: "timeline" });
+  const mainModel = { provider: "inner-medusa", model: "main-chat-model" };
+  const dreamingPrepared = { ...mainModel, runId: "dreaming-call", callId: "dreaming-call" };
+
+  // Simulates Memory Dreaming (subagent.complete -> simple-completion + finalizePluginModelUsage)
+  // and other detached one-shot calls using the agent's main model.
   feed([
-    { type: "model.call.started", ts: 10, ...prepared },
-    { type: "model.call.completed", ts: 20, ...prepared },
-    { type: "model.usage", ts: 25, ...route, usage: { input: 100 }, costUsd: 1 },
+    { type: "model.call.started", ts: 10, ...dreamingPrepared },
+    { type: "model.call.completed", ts: 20, ...dreamingPrepared },
+    { type: "model.usage", ts: 25, ...mainModel, agentId: "main", usage: { input: 100 }, costUsd: 1 },
     { type: "model.call.error", ts: 30, provider: "backup", model: "fast" },
     {
       type: "model.call.completed", ts: 35, provider: "operator", model: "review",
@@ -542,62 +534,97 @@ test("stock utility calls and orphan usage are filtered while turns using the sa
       api: "claude-code", observationUnit: "turn",
     },
   ]);
-  engine.handleHook("model_call_ended", { ...prepared, outcome: "completed" }, {});
+  engine.handleHook("model_call_ended", { ...dreamingPrepared, outcome: "completed" }, {});
   assert.equal(t.all.length, 0);
 
+  // Ordinary conversation turns using the exact same model still export normally.
   const conversation = { runId: "turn", sessionId: "session", trace: { traceId: "MAIN" } };
-  const call = { ...conversation, ...route, callId: "turn:model:1" };
+  const call = { ...conversation, ...mainModel, callId: "turn:model:1" };
   feed([
     { ...conversation, type: "run.started", ts: 40 },
     { ...call, type: "model.call.started", ts: 41 },
     { ...call, type: "model.call.completed", ts: 42 },
-    { ...route, type: "model.usage", ts: 43, trace: conversation.trace, usage: { input: 2, output: 3 } },
+    { ...mainModel, type: "model.usage", ts: 43, trace: conversation.trace, usage: { input: 2, output: 3 } },
     { ...conversation, type: "run.completed", ts: 44 },
   ]);
   assert.equal(t.roots().length, 1);
   const generation = t.byName("model-call");
-  assert.equal(generation.attributes.model, route.model);
+  assert.equal(generation.attributes.model, mainModel.model);
   assert.deepEqual(generation.attributes.usageDetails, { input: 2, output: 3 });
   assert.equal(generation.ended, true);
-
-  feed([
-    { type: "model.usage", ts: 50, ...route, purpose: "plugin-completion", usage: { input: 1 } },
-    { type: "model.usage", ts: 55, provider: "unrelated", model: route.model, usage: { input: 1 } },
-  ]);
-  assert.equal(t.roots().length, 3);
 });
 
-test("utility filtering uses the current Gateway config for diagnostics and hooks", () => {
+test("captureDetachedCalls=true exports non-utility detached calls while still dropping utility markers", () => {
   const t = fakeTracing();
-  let config = { agents: { defaults: { utilityModel: "test/initial" } } };
-  let configReads = 0;
-  const { engine } = makeEngine(t, {
-    traceLayout: "timeline",
-    readGatewayConfig: () => {
-      configReads += 1;
-      return config;
-    },
-  });
+  const { feed } = makeEngine(t, { traceLayout: "timeline", captureDetachedCalls: true });
+  const route = { provider: "inner-medusa", model: "main-chat-model" };
 
-  function emitDetachedEvents(model, id) {
-    const route = { provider: "test", model };
-    engine.handle({ ...route, type: "model.usage", ts: 10, usage: { input: 1 } });
-    engine.handleHook("model_call_ended", {
-      ...route, runId: id, callId: id, outcome: "completed",
-    }, {});
-  }
+  feed([
+    { type: "model.usage", ts: 10, ...route, purpose: "session-observer", usage: { input: 50 } },
+    { type: "model.call.started", ts: 15, ...route, runId: "u1", callId: "u1", utilityAttemptId: "att-1" },
+    { type: "model.usage", ts: 20, ...route, usage: { input: 12, output: 8 }, costUsd: 0.01 },
+    { type: "model.call.started", ts: 30, ...route, runId: "d1", callId: "d1" },
+    { type: "model.call.completed", ts: 40, ...route, runId: "d1", callId: "d1" },
+  ]);
 
-  emitDetachedEvents("initial", "before-change");
-  assert.equal(t.all.length, 0);
-
-  config = { agents: { entries: { reviewer: { utilityModel: "test/current" } } } };
-  emitDetachedEvents("current", "after-change");
-  assert.equal(t.all.length, 0);
-
-  emitDetachedEvents("initial", "after-removal");
+  assert.equal(t.roots().length, 2);
   const generations = t.all.filter((node) => node.opts.asType === "generation");
-  assert.deepEqual(generations.map((node) => node.attributes.model), ["initial", "initial"]);
-  assert.equal(configReads, 6);
+  assert.equal(generations.length, 2);
+});
+
+test("heartbeat and cron turns are captured by default and can be disabled independently", () => {
+  // Default: both heartbeat and cron are captured.
+  const tDefault = fakeTracing();
+  const defaultRun = makeEngine(tDefault, { traceLayout: "timeline", conversationHooksEnabled: true });
+  defaultRun.feed([
+    { type: "run.started", ts: 10, runId: "hb-1", sessionKey: "agent:main:main", trigger: "heartbeat", trace: { traceId: "HB1" } },
+    { type: "model.call.started", ts: 11, runId: "hb-1", sessionKey: "agent:main:main", callId: "hb-c1", model: "m" },
+    { type: "model.call.completed", ts: 12, runId: "hb-1", sessionKey: "agent:main:main", callId: "hb-c1", model: "m" },
+    { type: "model.usage", ts: 13, sessionKey: "agent:main:main", trace: { traceId: "HB1" }, model: "m", usage: { input: 5, output: 1 } },
+    { type: "run.completed", ts: 14, runId: "hb-1", sessionKey: "agent:main:main", trigger: "heartbeat", trace: { traceId: "HB1" } },
+    { type: "run.started", ts: 20, runId: "cr-1", sessionKey: "agent:main:cron:j1", channel: "cron", trigger: "cron", trace: { traceId: "CR1" } },
+    { type: "run.completed", ts: 21, runId: "cr-1", sessionKey: "agent:main:cron:j1", channel: "cron", trigger: "cron", trace: { traceId: "CR1" } },
+  ]);
+  assert.equal(tDefault.roots().length, 2);
+
+  // Disabled: captureHeartbeat=false and captureCron=false drop entire turns including trace-only usage and hooks.
+  const tFiltered = fakeTracing();
+  const filtered = makeEngine(tFiltered, {
+    traceLayout: "timeline",
+    conversationHooksEnabled: true,
+    captureHeartbeat: false,
+    captureCron: false,
+  });
+  filtered.feed([
+    { type: "run.started", ts: 10, runId: "hb-2", sessionKey: "agent:main:main", trigger: "heartbeat", trace: { traceId: "HB2" } },
+    { type: "model.call.started", ts: 11, runId: "hb-2", sessionKey: "agent:main:main", callId: "hb-c2", model: "m" },
+    { type: "model.call.completed", ts: 12, runId: "hb-2", sessionKey: "agent:main:main", callId: "hb-c2", model: "m" },
+    { type: "model.usage", ts: 13, sessionKey: "agent:main:main", trace: { traceId: "HB2" }, model: "m", usage: { input: 5, output: 1 } },
+    { type: "run.completed", ts: 14, runId: "hb-2", sessionKey: "agent:main:main", trigger: "heartbeat", trace: { traceId: "HB2" } },
+    { type: "run.started", ts: 20, runId: "cr-2", sessionKey: "agent:main:cron:j2", channel: "cron", trigger: "cron", trace: { traceId: "CR2" } },
+    { type: "model.usage", ts: 21, sessionKey: "agent:main:cron:j2", channel: "cron", trace: { traceId: "CR2" }, model: "m", usage: { input: 3, output: 1 } },
+    { type: "run.completed", ts: 22, runId: "cr-2", sessionKey: "agent:main:cron:j2", channel: "cron", trigger: "cron", trace: { traceId: "CR2" } },
+  ]);
+  filtered.engine.handleHook("llm_input", { prompt: "heartbeat check" }, { runId: "hb-2", sessionKey: "agent:main:main" });
+  filtered.engine.handleHook("llm_output", { assistantTexts: ["HEARTBEAT_OK"] }, { runId: "hb-2", sessionKey: "agent:main:main" });
+  assert.equal(tFiltered.all.length, 0);
+});
+
+test("model.usage missing diagnosticTrace on a failed turn attaches to the session run instead of spawning a blank root", () => {
+  const t = fakeTracing();
+  const { feed } = makeEngine(t, { traceLayout: "timeline" });
+  feed([
+    { type: "run.started", ts: 10, runId: "hb-err", sessionKey: "agent:main:main", sessionId: "s-hb", trigger: "heartbeat", trace: { traceId: "HBERR" } },
+    { type: "model.call.started", ts: 11, runId: "hb-err", sessionKey: "agent:main:main", sessionId: "s-hb", callId: "c1", model: "m" },
+    { type: "model.call.completed", ts: 12, runId: "hb-err", sessionKey: "agent:main:main", sessionId: "s-hb", callId: "c1", model: "m" },
+    { type: "run.completed", ts: 13, runId: "hb-err", sessionKey: "agent:main:main", sessionId: "s-hb", outcome: "error", trace: { traceId: "HBERR" } },
+    { type: "model.usage", ts: 14, sessionKey: "agent:main:main", sessionId: "s-hb", model: "m", usage: { input: 42, output: 3 }, costUsd: 0.002 },
+  ]);
+  assert.equal(t.roots().length, 1);
+  const gen = t.byName("model-call");
+  assert.deepEqual(gen.attributes.usageDetails, { input: 42, output: 3 });
+  assert.deepEqual(gen.attributes.costDetails, { totalCost: 0.002 });
+  assert.equal(gen.ended, true);
 });
 
 test("the reaper finalizes/ends observations idle past the TTL", () => {

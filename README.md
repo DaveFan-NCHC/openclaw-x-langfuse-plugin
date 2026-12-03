@@ -111,6 +111,9 @@ Content capture can be constrained independently:
 | `captureSystemPrompt`         | `false` | Capture the full system prompt on the first generation. |
 | `captureHistoryMessages`      | `false` | Capture the full pre-run conversation history on the first generation. This can include historical user messages. |
 | `captureToolDefinitions`      | `false` | Capture model-visible tool definitions and schemas on the first generation. This is separate from `captureToolContent`. |
+| `captureDetachedCalls`        | `false` | Export detached hookless model calls and orphan usage without session/turn context (e.g. Memory Dreaming or other `simple-completion` calls). |
+| `captureHeartbeat`            | `true`  | Capture heartbeat-triggered agent turns. Set to `false` to exclude heartbeat runs. |
+| `captureCron`                 | `true`  | Capture cron-triggered agent turns. Set to `false` to exclude scheduled cron runs. |
 | `piiFiltering`                | `true`  | Locally redact high-confidence PII before captured content is exported. Set to `false` to disable. |
 | `maxContentBytes`             | `64000` | Maximum sanitized bytes per input/output field. |
 
@@ -123,18 +126,23 @@ openclaw gateway restart
 If `publicKey`/`secretKey` are missing, the service logs a warning and does not
 start — it never blocks the gateway.
 
-### Utility model events
+### Background and detached events
 
-The bridge excludes utility completions from Langfuse, including their usage,
-cost, and errors. It uses OpenClaw's utility purpose or run trigger when
-available. For standalone model calls without a purpose, it matches the
-configured `utilityModel` and its fallbacks from the agent defaults and per-agent
-settings. The bridge reads the Gateway's current in-memory configuration for
-each diagnostic event and typed hook. Once the Gateway applies a config change,
-the next event uses it. Ordinary conversation runs still export when they use
-the same model.
-Unlabelled events without a matching model reference follow the usual tracing
-rules. This filtering runs on the stock Gateway.
+- **Utility & detached completions (`captureDetachedCalls`, default `false`)**:
+  OpenClaw runs internal one-shot completions (utility tasks like
+  `session-observer`/`conversation-label`, Memory Dreaming diary/consolidation
+  via `subagent.complete`, and other `simple-completion` helpers) with
+  conversation hooks suppressed and without session/channel turn context. On a
+  stock Gateway these events can only produce blank metadata/usage traces, so
+  the bridge excludes them by default regardless of which model they use.
+  Ordinary conversation turns using the same model still export normally. Set
+  `captureDetachedCalls: true` if you want raw usage/cost observations for
+  non-utility detached calls.
+- **Heartbeat & Cron (`captureHeartbeat` / `captureCron`, default `true`)**:
+  Heartbeat and cron runs execute full agent turns and can consume significant
+  tokens, so both are captured by default. Set either option to `false` to
+  exclude those runs (including their model calls, hooks, and usage) from
+  Langfuse.
 
 ## What gets sent
 

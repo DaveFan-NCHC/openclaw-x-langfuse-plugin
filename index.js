@@ -64,13 +64,16 @@ function resolveConfig(pluginConfig) {
     captureSystemPrompt: cfg.captureSystemPrompt === true,
     captureHistoryMessages: cfg.captureHistoryMessages === true,
     captureToolDefinitions: cfg.captureToolDefinitions === true,
+    captureDetachedCalls: cfg.captureDetachedCalls === true,
+    captureHeartbeat: cfg.captureHeartbeat !== false,
+    captureCron: cfg.captureCron !== false,
     piiFiltering: cfg.piiFiltering !== false,
     maxContentBytes:
       typeof cfg.maxContentBytes === "number" ? cfg.maxContentBytes : 64_000,
   };
 }
 
-function createLangfuseBridgeService(getPluginConfig, pluginId, readGatewayConfig) {
+function createLangfuseBridgeService(getPluginConfig, pluginId) {
   // A unique token prevents an older service instance from clearing a newer
   // engine when Gateway plugin reload lifecycles overlap.
   const owner = Symbol("langfuse-bridge-service");
@@ -125,7 +128,6 @@ function createLangfuseBridgeService(getPluginConfig, pluginId, readGatewayConfi
 
       engine = createTraceEngine(tracing, {
         logger: ctx.logger,
-        readGatewayConfig,
         conversationHooksEnabled,
         traceLayout: config.traceLayout,
         captureConversationContent: config.captureConversationContent,
@@ -133,6 +135,9 @@ function createLangfuseBridgeService(getPluginConfig, pluginId, readGatewayConfi
         captureSystemPrompt: config.captureSystemPrompt,
         captureHistoryMessages: config.captureHistoryMessages,
         captureToolDefinitions: config.captureToolDefinitions,
+        captureDetachedCalls: config.captureDetachedCalls,
+        captureHeartbeat: config.captureHeartbeat,
+        captureCron: config.captureCron,
         piiFiltering: config.piiFiltering,
         maxContentBytes: config.maxContentBytes,
       });
@@ -210,7 +215,7 @@ export default definePluginEntry({
       traceLayout: config.traceLayout,
     });
     api.registerService(
-      createLangfuseBridgeService(() => api.pluginConfig, api.id, () => api.runtime.config.current()),
+      createLangfuseBridgeService(() => api.pluginConfig, api.id),
     );
   },
 });

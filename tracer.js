@@ -18,7 +18,6 @@ import {
   normalizeTimelineMessage,
   timelinePhases,
 } from "./mapping.js";
-import { isUtilityEvent } from "./utility-model-filter.js";
 
 const DEFAULT_TTL_MS = 5 * 60_000;
 const DEFAULT_MAX_ENTRIES = 5000;
@@ -28,6 +27,62 @@ const RUN_LIFECYCLE_EVENTS = new Set([
   "harness.run.started",
   "harness.run.completed",
 ]);
+const TURN_TRIGGERS = new Set([
+  "user",
+  "event",
+  "heartbeat",
+  "cron",
+  "manual",
+  "memory",
+  "overflow",
+]);
+const MODEL_CALL_EVENTS = new Set([
+  "model.call.started",
+  "model.call.completed",
+  "model.call.error",
+  "model_call_started",
+  "model_call_ended",
+]);
+
+function isDetachedCall(evt) {
+  if (evt.sessionKey || evt.channel) return false;
+  if (!evt.runId) return !evt.sessionId;
+  // Prepared one-shot requests use callId as runId; isolated CLI completions use sessionId as runId.
+  return evt.sessionId
+    ? evt.runId === evt.sessionId && evt.api === "claude-code" && evt.observationUnit === "turn"
+    : evt.runId === evt.callId;
+}
+
+function isOrphanUsage(evt) {
+  return !(
+    evt.runId ||
+    evt.sessionId ||
+    evt.sessionKey ||
+    evt.channel ||
+    evt.trace?.traceId ||
+    evt.traceId
+  );
+}
+
+function isIsolatedCompletionEvent(evt) {
+  if (evt.utilityAttemptId || typeof evt.purpose === "string") return true;
+  return typeof evt.trigger === "string" && !TURN_TRIGGERS.has(evt.trigger);
+}
+
+function shouldIgnoreEvent(
+  evt,
+  type,
+  { captureDetachedCalls = false, captureHeartbeat = true, captureCron = true } = {},
+) {
+  if (!evt) return false;
+  if (isIsolatedCompletionEvent(evt)) return true;
+  if (!captureHeartbeat && evt.trigger === "heartbeat") return true;
+  if (!captureCron && (evt.trigger === "cron" || evt.channel === "cron")) return true;
+  if (captureDetachedCalls) return false;
+  if (type === "model.usage") return isOrphanUsage(evt);
+  if (MODEL_CALL_EVENTS.has(type)) return isDetachedCall(evt);
+  return false;
+}
 
 function sessionOf(evt) {
   return evt?.sessionId ?? evt?.sessionKey;
@@ -78,7 +133,6 @@ function outputFromLlmEvent(evt) {
 export function createTraceEngine(tracing, opts = {}) {
   const {
     logger,
-    readGatewayConfig = () => undefined,
     now = () => Date.now(),
     ttlMs = DEFAULT_TTL_MS,
     maxEntries = DEFAULT_MAX_ENTRIES,
@@ -89,12 +143,17 @@ export function createTraceEngine(tracing, opts = {}) {
     captureSystemPrompt = false,
     captureHistoryMessages = false,
     captureToolDefinitions = false,
+    captureDetachedCalls = false,
+    captureHeartbeat = true,
+    captureCron = true,
     traceLayout = "timeline",
     piiFiltering = true,
     maxContentBytes = 64_000,
   } = opts;
 
-  const ignoredUtilityRuns = new Map();
+  const filterOpts = { captureDetachedCalls, captureHeartbeat, captureCron };
+  const ignoredRuns = new Map();
+  const ignoredTraces = new Map();
   const live = new Set();
   const rootsByTrace = new Map();
   const rootsByRun = new Map();
@@ -108,17 +167,30 @@ export function createTraceEngine(tracing, opts = {}) {
     return sanitizeContent(value, maxContentBytes, { redactPii: piiFiltering });
   }
 
-  function shouldIgnoreUtilityEvent(evt, type) {
-    const agents = readGatewayConfig()?.agents;
-    if (!ignoredUtilityRuns.has(evt?.runId) && !isUtilityEvent(evt, type, agents)) return false;
+  function rememberIgnored(map, key) {
+    if (!key) return;
+    map.delete(key);
+    if (map.size >= maxEntries) {
+      map.delete(map.keys().next().value);
+    }
+    map.set(key, now());
+  }
 
-    if (evt?.runId && RUN_LIFECYCLE_EVENTS.has(type)) {
-      // CLI model-call diagnostics carry the isolated run ID without its utility trigger.
-      ignoredUtilityRuns.delete(evt.runId);
-      if (ignoredUtilityRuns.size >= maxEntries) {
-        ignoredUtilityRuns.delete(ignoredUtilityRuns.keys().next().value);
+  function shouldIgnore(evt, type) {
+    const tid = traceIdOf(evt);
+    const ignored =
+      ignoredRuns.has(evt?.runId) ||
+      (!evt?.runId && Boolean(tid) && ignoredTraces.has(tid) && traceCandidates(tid).length === 0) ||
+      shouldIgnoreEvent(evt, type, filterOpts);
+    if (!ignored) return false;
+
+    if (RUN_LIFECYCLE_EVENTS.has(type)) {
+      // Follow-up diagnostics/hooks for an ignored run (e.g. CLI model calls or
+      // trace-only model.usage) may not repeat the originating trigger.
+      rememberIgnored(ignoredRuns, evt?.runId);
+      if (tid && traceCandidates(tid).length === 0) {
+        rememberIgnored(ignoredTraces, tid);
       }
-      ignoredUtilityRuns.set(evt.runId, now());
     }
     return true;
   }
@@ -897,7 +969,16 @@ export function createTraceEngine(tracing, opts = {}) {
   }
 
   function onModelUsage(evt) {
-    const root = ensureRoot(evt);
+    let root = ensureRoot(evt);
+    if (!root && !evt?.runId && !traceIdOf(evt) && sessionOf(evt)) {
+      // Failed embedded runs omit diagnosticTrace on the outer model.usage;
+      // attach to the session's recent unaccounted run rather than spawning a blank root.
+      const candidate =
+        findRootBySession(evt.sessionKey) ?? findRootBySession(evt.sessionId);
+      if (candidate && !candidate.modelUsageReceived) {
+        root = candidate;
+      }
+    }
     if (traceLayout === "timeline" && root) {
       if (root.modelCalls.length === 0) {
         root.pendingModelUsage = evt;
@@ -975,6 +1056,7 @@ export function createTraceEngine(tracing, opts = {}) {
       // best-effort
     }
 
+    if (root) root.modelUsageReceived = true;
     const turnGenerations = candidates.length > 0 ? candidates : [entry];
     for (const generation of turnGenerations) {
       generation.diagnosticCompleted = true;
@@ -1472,7 +1554,7 @@ export function createTraceEngine(tracing, opts = {}) {
 
   function handle(evt) {
     try {
-      if (shouldIgnoreUtilityEvent(evt, evt?.type)) return true;
+      if (shouldIgnore(evt, evt?.type)) return true;
       switch (evt?.type) {
         case "run.started":
           onRunStarted(evt);
@@ -1519,7 +1601,7 @@ export function createTraceEngine(tracing, opts = {}) {
   function handleHook(name, event, ctx) {
     const evt = mergeHookEvent(event, ctx, now);
     try {
-      if (shouldIgnoreUtilityEvent(evt, name)) return true;
+      if (shouldIgnore(evt, name)) return true;
       switch (name) {
         case "subagent_spawned":
           onSubagentSpawned(evt);
@@ -1569,8 +1651,11 @@ export function createTraceEngine(tracing, opts = {}) {
 
   function sweep(nowMs = now()) {
     const cutoff = nowMs - ttlMs;
-    for (const [runId, lastMs] of ignoredUtilityRuns) {
-      if (lastMs < cutoff) ignoredUtilityRuns.delete(runId);
+    for (const [runId, lastMs] of ignoredRuns) {
+      if (lastMs < cutoff) ignoredRuns.delete(runId);
+    }
+    for (const [traceId, lastMs] of ignoredTraces) {
+      if (lastMs < cutoff) ignoredTraces.delete(traceId);
     }
     for (const entry of [...live]) {
       if (entry.lastMs >= cutoff) continue;
@@ -1602,7 +1687,8 @@ export function createTraceEngine(tracing, opts = {}) {
   }
 
   function flushAll() {
-    ignoredUtilityRuns.clear();
+    ignoredRuns.clear();
+    ignoredTraces.clear();
     for (const entry of [...live]) {
       if (entry.kind === "root" && !entry.ended) finalizeTrace(entry);
     }

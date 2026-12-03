@@ -52,6 +52,21 @@
         "default": false,
         "description": "Capture model-visible tool definitions and schemas on the first generation. This is separate from captureToolContent and requires conversation access."
       },
+      "captureDetachedCalls": {
+        "type": "boolean",
+        "default": false,
+        "description": "Export detached hookless model calls and orphan usage events without session/turn context (such as Memory Dreaming or other simple-completion calls). These carry only metadata/usage without prompt/response content."
+      },
+      "captureHeartbeat": {
+        "type": "boolean",
+        "default": true,
+        "description": "Capture heartbeat-triggered agent turns in Langfuse. Set to false to exclude heartbeat runs."
+      },
+      "captureCron": {
+        "type": "boolean",
+        "default": true,
+        "description": "Capture cron-triggered agent turns in Langfuse. Set to false to exclude scheduled cron runs."
+      },
       "piiFiltering": {
         "type": "boolean",
         "default": true,
