@@ -47,6 +47,8 @@ session or trajectory files. This provides several benefits:
 
 ## Install
 
+Requires OpenClaw `2026.8.1` or later.
+
 ```bash
 openclaw plugins install openclaw-x-langfuse-plugin
 ```
